@@ -4,11 +4,12 @@
 
 struct BounceModule : SeqModule
 {
-    enum ParamId { RUN, BEATS, SECONDS, REST, GATE, MODE, CYCLE, NUM_PARAMS };
-    enum InputId { CLOCK_IN, RESET_IN, RUN_IN, DROP_IN, VOCT_IN, FALL_IN, REST_IN, GATE_IN, NUM_INPUTS };
+    enum ParamId { RUN, BEATS, SECONDS, REST, GATE, MODE, CYCLE, RANDOM, NUM_PARAMS };
+    enum InputId { CLOCK_IN, RESET_IN, RUN_IN, DROP_IN, VOCT_IN, FALL_IN, REST_IN, GATE_IN, RANDOM_IN, NUM_INPUTS };
     BounceTool tool;
     BounceEngine engine;
-    dsp::SchmittTrigger clockTrig, resetTrig, runTrig, dropTrig;
+    dsp::SchmittTrigger clockTrig, resetTrig, runTrig, dropTrig, randomTrig;
+    dsp::BooleanTrigger randomButton;
 
     void publish() override { engine.publish (tool); }
     int itemCount() override { return (int) tool.balls.size(); }
@@ -38,8 +39,9 @@ struct BounceModule : SeqModule
         configParam (SECONDS, std::log2 (0.05f), 1.f, std::log2 (0.32f), "Fall time, free running", " ms", 2.f, 1000.f);
         configParam (REST, 0.4f, 0.95f, 0.73f, "Bounciness", " %", 0.f, 100.f);
         configParam (GATE, std::log2 (0.02f), 0.f, std::log2 (0.08f), "Gate length", " ms", 2.f, 1000.f);
-        configSwitch (MODE, 0.f, 2.f, 0.f, "Note on each bounce", { "Where it lands", "Goes up", "Goes down" });
+        configSwitch (MODE, 0.f, 2.f, 0.f, "Note on each bounce", { "The key it hits", "One step up from the last note, whatever key it hits", "One step down from the last note, whatever key it hits" });
         configSwitch (CYCLE, 0.f, 3.f, 0.f, "Clocked: drop again every", { "1 bar", "2 bars", "4 bars", "8 bars" });
+        configButton (RANDOM, "Randomize the direction and gravity of every ball");
         for (int i = 0; i < NUM_PARAMS; ++i)
             paramQuantities[i]->randomizeEnabled = false;
         configInput (CLOCK_IN, "Clock (when patched, balls fall in tempo)");
@@ -50,7 +52,9 @@ struct BounceModule : SeqModule
         configInput (FALL_IN, "Fall CV: clocked, 1 V = next value; free, 1 V = twice as fast");
         configInput (REST_IN, "Bounciness CV (10 V = full range)");
         configInput (GATE_IN, "Length CV (1 V = double)");
+        configInput (RANDOM_IN, "Random: each trigger gives every ball a new direction and gravity");
         configOuts ("Trigger when the balls drop");
+        engine.seed = random::u32() | 1u;
         tool = demo();
         publish();
     }
@@ -74,6 +78,8 @@ struct BounceModule : SeqModule
         in.reset = resetTrig.process (inputs[RESET_IN].getVoltage(), 0.1f, 1.f);
         in.trigConnected = inputs[DROP_IN].isConnected();
         in.trig = dropTrig.process (inputs[DROP_IN].getVoltage(), 0.1f, 1.f);
+        const bool cable = randomTrig.process (inputs[RANDOM_IN].getVoltage(), 0.1f, 1.f);
+        in.random = randomButton.process (params[RANDOM].getValue() > 0.5f) || cable;
         in.pulsesPerBeat = pulsesPerBeat;
         in.polyVoices = polyVoices;
         if ((args.frame & 15) == 0)
@@ -92,6 +98,7 @@ struct BounceModule : SeqModule
     }
     json_t* dataToJson() override
     {
+        engine.copyRandom (tool);
         json_t* root = json_object();
         json_t* list = json_array();
         for (const auto& b : tool.balls)
@@ -134,6 +141,7 @@ struct BounceModule : SeqModule
         t.chordType = jsonInt (root, "chordType", 0, 0, kBounceChords - 1);
         t.octave = jsonInt (root, "octave", 4, 1, 7);
         t.octaves = jsonInt (root, "octaves", 2, 1, 4);
+        params[RANDOM].setValue (0.f); // (guardado o rehecho con el dedo en el boton: que no se quede pulsado)
         tool = t;
         commonFromJson (root);
         publish();
@@ -434,6 +442,61 @@ struct BounceConsole : ListConsole
     }
 };
 
+// El dado: pincharlo (o un trigger en su entrada) cambia la direccion y la gravedad de todas. Se enciende al hacerlo.
+struct RandomButton : app::Switch
+{
+    BounceModule* m = nullptr;
+    unsigned seen = 0, pressedAt = 0;
+    float glow = 0.f, waiting = 0.f;
+    int face = 4;
+    std::unique_ptr<Edit> edit; // (a mano, se puede deshacer; por cable no, que llenaria el historial)
+    RandomButton() { momentary = true; box.size = math::Vec (25, 25); }
+    void onDragStart (const DragStartEvent& e) override
+    {
+        if (m && e.button == GLFW_MOUSE_BUTTON_LEFT && ! edit)
+        {
+            edit.reset (new Edit (m, "randomize balls"));
+            pressedAt = m->engine.copyRandom (m->tool);
+            waiting = 0.5f;
+        }
+        Switch::onDragStart (e);
+    }
+    void step() override
+    {
+        Switch::step();
+        if (! m)
+            return;
+        const float dt = (float) APP->window->getLastFrameDuration();
+        const unsigned rolls = m->engine.copyRandom (m->tool);
+        glow = std::max (0.f, glow - dt * 5.f);
+        if (rolls != seen)
+        {
+            seen = rolls;
+            glow = 1.f;
+            face = 1 + (face + (int) (random::u32() % 5)) % 6; // (siempre otra cara)
+        }
+        waiting -= dt;
+        if (edit && (rolls != pressedAt || waiting < 0.f))
+            edit.reset();
+    }
+    void drawLayer (const DrawArgs& args, int layer) override
+    {
+        if (layer != 1)
+            return;
+        const auto r = box.zeroPos().shrink (math::Vec (2, 2));
+        look::fill (args.vg, r, nvgLerpRGBA (hex (look::panel), hex (look::band), glow), 4.f);
+        look::frame (args.vg, r, hex (look::band), 1.f, 4.f);
+        nvgBeginPath (args.vg);
+        auto dot = [&] (int x, int y) { nvgCircle (args.vg, 12.5f + 5.2f * x, 12.5f + 5.2f * y, 1.7f); };
+        if (face & 1) dot (0, 0);
+        if (face > 1) { dot (-1, -1); dot (1, 1); }
+        if (face > 3) { dot (1, -1); dot (-1, 1); }
+        if (face == 6) { dot (-1, 0); dot (1, 0); }
+        nvgFillColor (args.vg, nvgLerpRGBA (hex (look::text), hex (look::onBand), glow));
+        nvgFill (args.vg);
+    }
+};
+
 struct BounceWidget : SeqPanel
 {
     BounceWidget (BounceModule* module)
@@ -444,15 +507,20 @@ struct BounceWidget : SeqPanel
         place (new BounceScreen, math::Rect (10, 26, 236, 236))->m = module;
         place (new BounceConsole, math::Rect (256, 26, 304, 236))->m = module;
         label (11, 274.5f, "NOTES", 14, -1, look::band);
-        param<look::Buttons> (math::Rect (66, 266, 180, 17), M::MODE)->names = { "LANDING", "RISING", "FALLING" };
+        param<look::Buttons> (math::Rect (66, 266, 180, 17), M::MODE)->names = { "KEY HIT", "STEP UP", "STEP DOWN" };
         label (262, 274.5f, "CLOCKED: DROP EVERY", 14, -1, look::band);
         param<look::Buttons> (math::Rect (376, 266, 110, 17), M::CYCLE)->names = { "1", "2", "4", "8" };
         label (491, 274.5f, "BARS", 14, -1, look::band);
         knob<look::RunButton> (slot (0), 312, M::RUN, "RUN");
-        knob (slot (1) + 6, 312, M::BEATS, "BEATS")->dimmed = [=] { return module && ! module->inputs[M::CLOCK_IN].isConnected(); };
-        knob (slot (2) + 12, 312, M::SECONDS, "FREE")->dimmed = [=] { return module && module->inputs[M::CLOCK_IN].isConnected(); };
-        knob (slot (3) + 18, 312, M::REST, "BOUNCE");
-        knob (slot (4) + 24, 312, M::GATE, "LENGTH");
+        knob (slot (1), 312, M::BEATS, "BEATS")->dimmed = [=] { return module && ! module->inputs[M::CLOCK_IN].isConnected(); };
+        knob (slot (2), 312, M::SECONDS, "FREE")->dimmed = [=] { return module && module->inputs[M::CLOCK_IN].isConnected(); };
+        knob (slot (3), 312, M::REST, "BOUNCE");
+        knob (slot (4), 312, M::GATE, "LENGTH");
+        label (197, 294, "RANDOM");
+        in (184, 314.5f, M::RANDOM_IN, "");
+        auto* dice = createParamCentered<RandomButton> (math::Vec (210, 314.5f), module, M::RANDOM);
+        dice->m = module;
+        addParam (dice);
         label (slot (7), 289.5f, "DROP");
         label (slot (7), 297.5f, "OUT");
         out (slot (7), 314.5f, TURN_OUT, "");

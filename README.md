@@ -8,7 +8,7 @@ Nine modules for VCV Rack 2, taken from the tools of the DAWAAAH! studio.
 |---|---|
 | **RADAR** | Circular sequencer. Draw shapes on the dial; every corner the hand passes fires its note. |
 | **ORBIT** | Gravity sequencer. Launch balls around a sun; they play when they collide. |
-| **BOUNCE** | Balls falling on a floor of notes, from a scale or a chord. |
+| **BOUNCE** | Balls falling on a floor of notes, from a scale or a chord. The dice, or a trigger into RANDOM, gives every ball a new direction and gravity. |
 | **ARPEGGIATOR** | 7 modes, 1 to 4 octaves, swing, hold, clocked or free running. |
 | **OSCILLOSCOPE** | Phosphor tube display, Y-T and X-Y, with stereo pan, rotate and orbit. |
 | **VOCAL TUNE** | Pitch correction to a scale or to the notes you patch in. |

@@ -229,6 +229,7 @@ struct BounceTool
     int cycle = 0;            // al tempo: vuelven a caer cada bounceCycleBars (cycle) compases
     float fall = 0.5f, restitution = 0.6f, gate = 0.35f;
     std::vector<BounceBall> balls;
+    unsigned serial = 0;      // RACK: que publicacion es (para saber a cual se le han cambiado las pelotas al azar)
     bool active() const { return added && on; }
     // Las notas de las barras, de izquierda a derecha (en «out», como mucho «max»; sin pedir memoria: va en el audio).
     int notes (int* out, int max) const
